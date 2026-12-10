@@ -1,0 +1,22 @@
+name: Neuse driver ed registration alert
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '2-59/5 * * * *'
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: neuse-registration-check
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check registration and notify Android
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NTFY_TOPIC: neuse-drivers-ed-jimmik
+        run: python3 check_registration.py
