@@ -4,19 +4,43 @@ on:
   schedule:
     - cron: '2-59/5 * * * *'
 permissions:
-  contents: read
-  actions: write
+  contents: write
 concurrency:
-  group: neuse-registration-check
+  group: neuse-registration-monitor
   cancel-in-progress: false
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@v4
-      - name: Check registration and notify Android
+        with:
+          persist-credentials: true
+      - name: Check registration
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NTFY_TOPIC: neuse-drivers-ed-jimmik
         run: python3 check_registration.py
+      - name: Save registration state
+        run: |
+          if ! git diff --quiet -- registration_state.json || [ -f registration_state.json ] && ! git ls-files --error-unmatch registration_state.json >/dev/null 2>&1; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add registration_state.json
+            git commit -m 'Update registration monitor state [skip ci]'
+            git push
+          fi
+      - name: Send Android push only for newly detected link
+        env:
+          NTFY_TOPIC: neuse-drivers-ed-jimmik
+        run: |
+          if [ -f registration_alert.txt ]; then
+            LINK=$(cat registration_alert.txt)
+            curl --fail --show-error --retry 2 \
+              -H 'Title: Driver Ed registration link found' \
+              -H 'Priority: urgent' \
+              -H "Click: $LINK" \
+              --data-binary "Neuse Christian Academy: registration link detected. Verify and register: $LINK" \
+              "https://ntfy.sh/$NTFY_TOPIC"
+          else
+            echo 'No new link; no notification needed.'
+          fi
