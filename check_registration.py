@@ -1,79 +1,54 @@
 #!/usr/bin/env python3
-"""Check the school-specific Jordan Driving School page; fail closed on ambiguity."""
-import os, re, sys, urllib.request
+import json, os, re, sys, urllib.request
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlparse
+from pathlib import Path
 
-PAGE = 'https://www.wake.jordandrivered.com/services.phtml/raleigh_christian_academy'
-TOPIC = os.environ.get('NTFY_TOPIC', 'neuse-drivers-ed-jimmik')
+PAGE = "https://www.wake.jordandrivered.com/services.phtml/raleigh_christian_academy"
+TOPIC = os.environ.get("NTFY_TOPIC", "neuse-drivers-ed-jimmik")
+STATE = Path("registration_state.json")
 
-class Links(HTMLParser):
+class Parser(HTMLParser):
     def __init__(self):
-        super().__init__(); self.links=[]; self.href=None; self.parts=[]
+        super().__init__(); self.links=[]; self.href=None; self.label=[]
     def handle_starttag(self, tag, attrs):
-        if tag == 'a': self.href=dict(attrs).get('href',''); self.parts=[]
-    def handle_data(self, data):
-        if self.href is not None: self.parts.append(data)
+        if tag == "a": self.href=dict(attrs).get("href", ""); self.label=[]
+    def handle_data(self, text):
+        if self.href is not None: self.label.append(text)
     def handle_endtag(self, tag):
-        if tag == 'a' and self.href is not None:
-            self.links.append((self.href,' '.join(self.parts).strip())); self.href=None; self.parts=[]
+        if tag == "a" and self.href is not None:
+            self.links.append((self.href, " ".join(self.label).strip())); self.href=None
 
-def get(url):
-    req=urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0 (registration availability monitor)'})
-    with urllib.request.urlopen(req, timeout=25) as r:
-        return r.read().decode('utf-8','replace')
-
-def find_registration(html):
-    # Require explicit enrollment language; ordinary links and the $65 package are not evidence.
-    parser=Links(); parser.feed(html)
-    for href, text in parser.links:
-        target=urljoin(PAGE,href)
-        parsed=urlparse(target)
-        if parsed.scheme not in ('http','https') or not parsed.netloc: continue
-        if not re.search(r'\b(register|registration|enroll|sign\s*up|book\s*now)\b', text, re.I): continue
-        if re.search(r'(contact|login|account|policy|home|newsletter)',text,re.I): continue
-        # Require a concrete class-registration destination, not this same info page.
-        if target.rstrip('/') == PAGE.rstrip('/') or target.endswith('#'): continue
-        if parsed.netloc.endswith('jordandrivered.com') or parsed.netloc.endswith('wake.jordandrivered.com') or parsed.netloc:
-            return target
+def find_link(html):
+    parser=Parser(); parser.feed(html)
+    # Fail closed while the site explicitly says registration is TBA.
+    text=re.sub(r"<[^>]+>", " ", html)
+    if re.search(r"Registration\s*:\s*(?:\*|\s)*TBA\b", text, re.I): return None
+    for href,label in parser.links:
+        url=urljoin(PAGE, href)
+        parsed=urlparse(url)
+        if parsed.scheme not in ("http","https") or not parsed.netloc: continue
+        if not re.search(r"\b(register|registration|enroll|sign\s*up)\b", label, re.I): continue
+        if re.search(r"\b(login|contact|policy|information)\b",label,re.I): continue
+        if url.split('#')[0].rstrip('/') == PAGE.rstrip('/'): continue
+        return url
     return None
 
-def notify(link):
-    payload=('Neuse Christian Academy driver ed registration may be OPEN. Verify and register: '+link).encode()
-    req=urllib.request.Request('https://ntfy.sh/'+TOPIC,data=payload,method='POST',headers={
-        'Title':'Driver Ed registration link found','Priority':'urgent','Click':link,'Tags':'rotating_light'})
-    with urllib.request.urlopen(req,timeout=25) as r: r.read()
-
 def main():
-    try: link=find_registration(get(PAGE))
-    except Exception as exc:
-        print('Page check failed; no alert sent:',exc,file=sys.stderr); sys.exit(1)
-    # GitHub repository variable is used as durable state through the Actions API.
-    # If it cannot be read, do not send an alert, to avoid repeated false notifications.
-    token=os.environ.get('GH_TOKEN',''); repo=os.environ.get('GITHUB_REPOSITORY','')
-    if not token or not repo:
-        print('Missing GitHub Actions environment'); sys.exit(1)
-    base='https://api.github.com/repos/'+repo+'/actions/variables/NEUSE_LAST_LINK'
-    headers={'Authorization':'Bearer '+token,'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'}
+    req=urllib.request.Request(PAGE,headers={"User-Agent":"Mozilla/5.0"})
     try:
-        req=urllib.request.Request(base,headers=headers)
-        with urllib.request.urlopen(req,timeout=25) as r:
-            import json
-            old=json.load(r).get('value','')
-    except urllib.error.HTTPError as exc:
-        if exc.code != 404: raise
-        old=None
-    if old is None:
-        # Initialize state before sending. First run alerts if registration is already open.
-        data=__import__('json').dumps({'name':'NEUSE_LAST_LINK','value':link or ''}).encode()
-        req=urllib.request.Request('https://api.github.com/repos/'+repo+'/actions/variables',data=data,method='POST',headers={**headers,'Content-Type':'application/json'})
-        with urllib.request.urlopen(req,timeout=25) as r: r.read()
-    elif old != (link or ''):
-        data=__import__('json').dumps({'name':'NEUSE_LAST_LINK','value':link or ''}).encode()
-        req=urllib.request.Request(base,data=data,method='PATCH',headers={**headers,'Content-Type':'application/json'})
-        with urllib.request.urlopen(req,timeout=25) as r: r.read()
-    if link and link != old:
-        notify(link); print('Alert sent:',link)
-    else: print('No new active registration link detected.')
+        with urllib.request.urlopen(req,timeout=30) as response:
+            html=response.read().decode("utf-8","replace")
+    except Exception as exc:
+        print("Page fetch failed, no notification:",exc,file=sys.stderr); sys.exit(1)
+    link=find_link(html)
+    previous=json.loads(STATE.read_text()).get("last_link","") if STATE.exists() else ""
+    current=link or ""
+    print("Registration link:", current or "not detected")
+    if current != previous:
+        STATE.write_text(json.dumps({"last_link":current},indent=2)+"\n")
+    # Notification is sent only after the workflow commits the new state.
+    if current and current != previous:
+        Path("registration_alert.txt").write_text(current)
 
-if __name__=='__main__': main()
+if __name__ == "__main__": main()
