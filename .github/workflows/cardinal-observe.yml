@@ -1,1 +1,40 @@
+name: Cardinal Gibbons reference observation (temporary)
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '11,41 * * * *'
+permissions:
+  contents: write
+concurrency:
+  group: cardinal-gibbons-observation
+  cancel-in-progress: false
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - name: Observe Cardinal Gibbons
+        run: python3 observe_cardinal.py
+      - name: Save before/after snapshots
+        run: |
+          if [ -d cardinal_observations ] && [ -n "$(git status --porcelain -- cardinal_observations)" ]; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add cardinal_observations
+            git commit -m 'Save Cardinal Gibbons page observation [skip ci]'
+            git push
+          fi
+      - name: Notify on reference-page change
+        run: |
+          if [ -f cardinal_alert_pending.txt ]; then
+            curl --fail --show-error --retry 2 \
+              -H 'Title: Cardinal Gibbons page changed' \
+              -H 'Priority: default' \
+              -H 'Click: https://www.wake.jordandrivered.com/services.phtml/cardinal_gibbons_high_school' \
+              --data-binary 'Cardinal Gibbons page changed after its planned opening. This is NOT a Neuse registration alert. Inspect cardinal_observations in GitHub.' \
+              https://ntfy.sh/neuse-drivers-ed-jimmik
+          else
+            echo 'No change notification needed.'
+          fi
 
