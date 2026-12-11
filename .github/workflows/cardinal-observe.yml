@@ -1,13 +1,17 @@
 name: Cardinal Gibbons reference observation (temporary)
-on:
+
+'on':
   workflow_dispatch:
   schedule:
     - cron: '11,41 * * * *'
+
 permissions:
   contents: write
+
 concurrency:
   group: cardinal-gibbons-observation
   cancel-in-progress: false
+
 jobs:
   observe:
     runs-on: ubuntu-latest
